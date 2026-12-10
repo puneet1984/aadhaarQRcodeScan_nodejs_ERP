@@ -31,7 +31,6 @@ const dom = {
     scannerSection: document.getElementById("scanner-section"),
     mobilePairSheet: document.getElementById("mobile-pair-sheet"),
     resultSection: document.getElementById("result-section"),
-    integrationSection: document.getElementById("integration-section"),
     placeholder: document.getElementById("placeholder"),
     video: document.getElementById("video"),
     html5QrRegion: document.getElementById("html5-qrcode-region"),
@@ -53,6 +52,7 @@ const dom = {
     deskIdInput: document.getElementById("desk-id-input"),
     chkAutosend: document.getElementById("chk-autosend"),
     btnApplyDesk: document.getElementById("btn-apply-desk"),
+    btnNewSession: document.getElementById("btn-new-session"),
     btnCopyMobileLink: document.getElementById("btn-copy-mobile-link"),
     linkErpDemo: document.getElementById("link-erp-demo"),
     pairListenStatus: document.getElementById("pair-listen-status"),
@@ -74,21 +74,36 @@ const dom = {
     btnToggleJson: document.getElementById("btn-toggle-json"),
     btnCopyJson: document.getElementById("btn-copy-json"),
     jsonPreview: document.getElementById("decoded-json-preview"),
-    integrationTabs: Array.from(document.querySelectorAll(".seg-btn[data-lang]")),
-    integrationCaption: document.getElementById("integration-caption"),
-    integrationCode: document.getElementById("integration-code"),
-    btnCopySnippet: document.getElementById("btn-copy-snippet"),
 };
 
 const defaultPhotoSrc = dom.photo ? dom.photo.src : "./images/default_user.svg";
 
-// ─── Desk Pairing & Runtime State ────────────────────────────────────────────
+function generateRandomSessionId() {
+    if (typeof window !== "undefined" && window.crypto && typeof window.crypto.getRandomValues === "function") {
+        const buf = new Uint32Array(2);
+        window.crypto.getRandomValues(buf);
+        // Combine into a uniform 10-digit number (1000000000 .. 9999999999)
+        const combined = (buf[0] * 4294967296 + buf[1]) % 9000000000;
+        return String(1000000000 + combined);
+    }
+    return String(Math.floor(1000000000 + Math.random() * 9000000000));
+}
+
+function sanitizeDeskId(raw) {
+    const clean = String(raw || "").trim().replace(/[^a-zA-Z0-9_\-]/g, "");
+    return clean.slice(0, 32) || generateRandomSessionId();
+}
+
+// ─── Session Pairing & Runtime State ─────────────────────────────────────────
 const initialParams = new URLSearchParams(window.location.search);
-let currentDeskId = sanitizeDeskId(initialParams.get("desk") || initialParams.get("room") || "OPD1");
+let currentDeskId = sanitizeDeskId(
+    initialParams.get("session_id") || initialParams.get("desk") || initialParams.get("room") || generateRandomSessionId()
+);
 const isMobilePortalMode = initialParams.get("mode") === "mobile";
 const isAutoSendEnabled = initialParams.get("autosend") === "1" || initialParams.get("autosend") === "true";
-// Short-lived desk-scoped token issued by /api/session (held in memory only, never localStorage)
-const currentSessionToken = (initialParams.get("token") || "").trim();
+// Short-lived session-scoped token issued by /api/session or /ui-session (held in memory only, never localStorage)
+let currentSessionToken = (initialParams.get("token") || "").trim();
+let currentMobilePairingUrl = "";
 
 /** @type {Record<string, any> | null} */
 let currentStructuredPayload = null;
@@ -96,13 +111,6 @@ let currentStructuredPayload = null;
 let deskEventSource = null;
 /** @type {number | null} */
 let deskPollTimer = null;
-/** @type {"php" | "node" | "flow"} */
-let activeIntegrationLang = "php";
-
-function sanitizeDeskId(raw) {
-    const clean = String(raw || "").trim().replace(/[^a-zA-Z0-9_\-]/g, "");
-    return clean.slice(0, 32) || "OPD1";
-}
 
 function getMobileScannerUrl(deskId) {
     const autosend = dom.chkAutosend ? dom.chkAutosend.checked : true;
@@ -110,107 +118,9 @@ function getMobileScannerUrl(deskId) {
     return `${window.location.origin}/?desk=${encodeURIComponent(deskId)}&mode=mobile${suffix}`;
 }
 
-function buildIntegrationSnippets(deskId) {
-    const origin = window.location.origin;
-    const safeDesk = encodeURIComponent(deskId);
-
-    return {
-        php: {
-            caption: "1. PHP calls GET /api/session with X-API-Key (optional in dev, mandatory in production)  2. Renders the QR  3. Listens via SSE or PHP polling.",
-            code: `<?php
-// Step 1: Ask the Aadhaar Scanner API for a paired desk session (server-side)
-$scannerBase = '${origin}';
-$apiKey = getenv('AADHAAR_SCANNER_API_KEY') ?: ''; // Required in production (NODE_ENV=production)
-$deskId = '${deskId}'; // or uniqid('REG_') per receptionist/visit
-
-$headers = $apiKey ? ["X-API-Key: $apiKey"] : [];
-$ch = curl_init("$scannerBase/api/session?desk=" . urlencode($deskId));
-curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => $headers]);
-$session = json_decode(curl_exec($ch), true);
-curl_close($ch);
-?>
-
-<!-- Step 2: Render the pairing QR (uses short-lived desk token; never exposes your API key) -->
-<img src="<?= htmlspecialchars($session['qr_autosend_url']) ?>" width="200" height="200" alt="Scan with phone" />
-
-<!-- Step 3: Auto-fill your PHP form the instant the receptionist scans on their phone -->
-<script>
-const es = new EventSource(<?= json_encode($session['stream_url']) ?>);
-es.addEventListener('checkin', (evt) => {
-  const { data } = JSON.parse(evt.data);
-  document.getElementById('patient_name').value = data.name || '';
-  document.getElementById('patient_dob').value = data.dob || '';       // YYYY-MM-DD
-  document.getElementById('patient_gender').value = data.gender || ''; // Male/Female/Other
-  document.getElementById('patient_address').value = data.address?.full || '';
-  document.getElementById('patient_photo').value = data.photo_jpeg_base64 || '';
-});
-</script>`,
-        },
-        node: {
-            caption: "Call GET /api/session from Node.js/Express with X-API-Key (optional in dev, mandatory in production) and fetch demographics via SSE or poll_url.",
-            code: `// Node.js (Express / Next.js / Fastify) — Server-side session & poll helper
-const SCANNER_BASE = '${origin}';
-const API_KEY = process.env.AADHAAR_SCANNER_API_KEY || ''; // Required in production
-
-const authHeaders = API_KEY ? { 'X-API-Key': API_KEY } : {};
-
-// 1. Create a desk/visit session and pass qr_autosend_url + stream_url to your frontend
-app.get('/erp/aadhaar-session', async (req, res) => {
-  const desk = req.query.desk || '${deskId}';
-  const r = await fetch(\`\${SCANNER_BASE}/api/session?desk=\${encodeURIComponent(desk)}\`, {
-    headers: authHeaders,
-  });
-  const session = await r.json();
-  // Returns: { desk_id, session_token, qr_autosend_url, poll_url, stream_url }
-  res.json(session);
-});
-
-// 2. Fetch the scanned demographic record server-side (auto-consumed once read)
-app.get('/erp/aadhaar-fetch', async (req, res) => {
-  const desk = req.query.desk || '${deskId}';
-  const r = await fetch(\`\${SCANNER_BASE}/api/patient-checkin?desk=\${encodeURIComponent(desk)}\`, {
-    headers: authHeaders,
-  });
-  res.json(await r.json()); // { status: "ready" | "waiting", data: { ... } }
-});`,
-        },
-        flow: {
-            caption: "Send X-API-Key or Authorization: Bearer <API_KEY> on /api/* (optional in development, mandatory when NODE_ENV=production).",
-            code: `0. GET  ${origin}/api/health
-   -> Public status check: { status, mode, ui_enabled, api_key_required, environment }
-
-1. GET  ${origin}/api/session?desk=${safeDesk}   [Header: X-API-Key: <API_KEY>]
-   -> Returns JSON: { desk_id, session_token, mobile_url, mobile_autosend_url,
-                      qr_url, qr_autosend_url, poll_url, stream_url }
-      (Master API_KEY stays on your server; phone & browser SSE use the 10-min desk token)
-
-2. POST ${origin}/api/patient-checkin?desk=${safeDesk}
-   -> Auth via X-API-Key OR desk-scoped X-Session-Token
-
-3. Receive demographics in your PHP or Node.js app (choose either):
-   - Real-time push (SSE): GET ${origin}/api/patient-checkin/stream?desk=${safeDesk}&token=<SESSION_TOKEN>
-   - HTTP polling:         GET ${origin}/api/patient-checkin?desk=${safeDesk} [Header: X-API-Key: <API_KEY>]`,
-        },
-    };
-}
-
-function renderIntegrationSnippet() {
-    if (!dom.integrationCode) return;
-    const snippets = buildIntegrationSnippets(currentDeskId);
-    const active = snippets[activeIntegrationLang] || snippets.php;
-    if (dom.integrationCaption) dom.integrationCaption.textContent = active.caption;
-    dom.integrationCode.textContent = active.code;
-
-    for (const btn of dom.integrationTabs) {
-        const isCurrent = btn.dataset.lang === activeIntegrationLang;
-        btn.classList.toggle("active", isCurrent);
-        btn.setAttribute("aria-selected", String(isCurrent));
-    }
-}
-
-function updateDeskUi() {
+async function updateDeskUi() {
     if (dom.deskChip) dom.deskChip.textContent = currentDeskId;
-    if (dom.mobileDeskLabel) dom.mobileDeskLabel.textContent = `Desk ${currentDeskId}`;
+    if (dom.mobileDeskLabel) dom.mobileDeskLabel.textContent = `Session ${currentDeskId}`;
     if (dom.deskIdInput) dom.deskIdInput.value = currentDeskId;
     if (dom.sendDeskLabel) dom.sendDeskLabel.textContent = currentDeskId;
 
@@ -218,15 +128,45 @@ function updateDeskUi() {
     if (dom.linkErpDemo) dom.linkErpDemo.href = demoHref;
     if (dom.headerErpDemo) dom.headerErpDemo.href = demoHref;
 
-    const mobileUrl = getMobileScannerUrl(currentDeskId);
-    if (dom.mobilePairQr) {
-        dom.mobilePairQr.src = `/api/qr?text=${encodeURIComponent(mobileUrl)}`;
-    }
-    if (dom.pairListenStatus) {
-        dom.pairListenStatus.textContent = `Listening for phone scan on desk ${currentDeskId}`;
+    if (isMobilePortalMode) {
+        return true;
     }
 
-    renderIntegrationSnippet();
+    const autosendFlag = !dom.chkAutosend || dom.chkAutosend.checked ? "1" : "0";
+    try {
+        const res = await fetch(
+            `/ui-session?desk=${encodeURIComponent(currentDeskId)}&autosend=${autosendFlag}`,
+            { cache: "no-store" }
+        );
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok || !payload.session_token) {
+            currentSessionToken = "";
+            currentMobilePairingUrl = getMobileScannerUrl(currentDeskId);
+            if (dom.mobilePairQr) dom.mobilePairQr.removeAttribute("src");
+            if (dom.pairListenStatus) {
+                dom.pairListenStatus.textContent =
+                    payload.error ||
+                    `Pairing unavailable (HTTP ${res.status}). Check API_KEY / NODE_ENV in server .env.`;
+            }
+            return false;
+        }
+
+        currentSessionToken = payload.session_token;
+        currentMobilePairingUrl = payload.mobile_url || getMobileScannerUrl(currentDeskId);
+        if (dom.mobilePairQr) {
+            dom.mobilePairQr.src = payload.qr_url;
+        }
+        if (dom.pairListenStatus) {
+            dom.pairListenStatus.textContent = `Listening for phone scan on session ${currentDeskId}`;
+        }
+        return true;
+    } catch {
+        currentMobilePairingUrl = getMobileScannerUrl(currentDeskId);
+        if (dom.pairListenStatus) {
+            dom.pairListenStatus.textContent = "Could not connect to server for session pairing.";
+        }
+        return false;
+    }
 }
 
 // ─── Camera Controller (4K/1440p + Autofocus + Torch + Multi-Engine) ─────────
@@ -483,7 +423,10 @@ function startDeskListener() {
     };
 
     if (typeof EventSource !== "undefined") {
-        deskEventSource = new EventSource(`/api/patient-checkin/stream?desk=${encodeURIComponent(currentDeskId)}`);
+        const tokenParam = currentSessionToken ? `&token=${encodeURIComponent(currentSessionToken)}` : "";
+        deskEventSource = new EventSource(
+            `/api/patient-checkin/stream?desk=${encodeURIComponent(currentDeskId)}${tokenParam}`
+        );
         deskEventSource.addEventListener("checkin", (evt) => {
             try {
                 const parsed = JSON.parse(evt.data);
@@ -496,7 +439,14 @@ function startDeskListener() {
 
     deskPollTimer = window.setInterval(async () => {
         try {
-            const res = await fetch(`/api/patient-checkin?desk=${encodeURIComponent(currentDeskId)}&peek=0`);
+            const headers = currentSessionToken ? { "X-Session-Token": currentSessionToken } : {};
+            const res = await fetch(`/api/patient-checkin?desk=${encodeURIComponent(currentDeskId)}&peek=0`, {
+                headers,
+            });
+            if (res.status === 503 || res.status === 401) {
+                stopDeskListener();
+                return;
+            }
             if (!res.ok) return;
             const json = await res.json();
             if (json.status === "ready" && json.data) {
@@ -627,19 +577,21 @@ function initEvents() {
     }
 
     if (dom.chkAutosend) {
-        dom.chkAutosend.addEventListener("change", () => {
-            updateDeskUi();
+        dom.chkAutosend.addEventListener("change", async () => {
+            const ready = await updateDeskUi();
+            if (ready) startDeskListener();
         });
     }
 
     if (dom.btnApplyDesk && dom.deskIdInput) {
-        const applyDesk = () => {
+        const applyDesk = async () => {
             currentDeskId = sanitizeDeskId(dom.deskIdInput.value);
             const url = new URL(window.location.href);
             url.searchParams.set("desk", currentDeskId);
             window.history.replaceState({}, "", url.toString());
-            updateDeskUi();
-            startDeskListener();
+            const ready = await updateDeskUi();
+            if (ready) startDeskListener();
+            else stopDeskListener();
         };
         dom.btnApplyDesk.addEventListener("click", applyDesk);
         dom.deskIdInput.addEventListener("keydown", (e) => {
@@ -650,9 +602,21 @@ function initEvents() {
         });
     }
 
+    if (dom.btnNewSession) {
+        dom.btnNewSession.addEventListener("click", async () => {
+            currentDeskId = generateRandomSessionId();
+            const url = new URL(window.location.href);
+            url.searchParams.set("desk", currentDeskId);
+            window.history.replaceState({}, "", url.toString());
+            const ready = await updateDeskUi();
+            if (ready) startDeskListener();
+            else stopDeskListener();
+        });
+    }
+
     if (dom.btnCopyMobileLink) {
         dom.btnCopyMobileLink.addEventListener("click", async () => {
-            const mobileUrl = getMobileScannerUrl(currentDeskId);
+            const mobileUrl = currentMobilePairingUrl || getMobileScannerUrl(currentDeskId);
             try {
                 await navigator.clipboard.writeText(mobileUrl);
                 dom.btnCopyMobileLink.textContent = "Copied";
@@ -690,30 +654,6 @@ function initEvents() {
         });
     }
 
-    for (const btn of dom.integrationTabs) {
-        btn.addEventListener("click", () => {
-            const lang = btn.dataset.lang;
-            if (lang === "php" || lang === "node" || lang === "flow") {
-                activeIntegrationLang = lang;
-                renderIntegrationSnippet();
-            }
-        });
-    }
-
-    if (dom.btnCopySnippet && dom.integrationCode) {
-        dom.btnCopySnippet.addEventListener("click", async () => {
-            try {
-                await navigator.clipboard.writeText(dom.integrationCode.textContent || "");
-                dom.btnCopySnippet.textContent = "Copied";
-                setTimeout(() => {
-                    dom.btnCopySnippet.textContent = "Copy Snippet";
-                }, 1800);
-            } catch {
-                dom.btnCopySnippet.textContent = "Copy Failed";
-            }
-        });
-    }
-
     if (dom.photo) {
         dom.photo.addEventListener("error", () => {
             dom.photo.src = defaultPhotoSrc;
@@ -724,11 +664,10 @@ function initEvents() {
 // ─── Bootstrap ───────────────────────────────────────────────────────────────
 async function init() {
     initEvents();
-    updateDeskUi();
+    const deskReady = await updateDeskUi();
 
     if (isMobilePortalMode) {
         if (dom.mobilePairSheet) dom.mobilePairSheet.classList.add("is-hidden");
-        if (dom.integrationSection) dom.integrationSection.classList.add("is-hidden");
         if (dom.workspaceGrid) dom.workspaceGrid.classList.add("single-column");
         if (dom.topbarNav) dom.topbarNav.classList.add("is-hidden");
         if (dom.headerErpDemo) dom.headerErpDemo.classList.add("is-hidden");
@@ -737,10 +676,10 @@ async function init() {
         if (dom.pageTitle) dom.pageTitle.textContent = "Mobile QR Scanner";
         if (dom.appbarSubtitle) {
             dom.appbarSubtitle.textContent = isAutoSendEnabled
-                ? `Paired to Desk ${currentDeskId} · Auto-send enabled`
-                : `Paired to Desk ${currentDeskId} · Tap Send after scan`;
+                ? `Paired to Session ${currentDeskId} · Auto-send enabled`
+                : `Paired to Session ${currentDeskId} · Tap Send after scan`;
         }
-    } else {
+    } else if (deskReady) {
         startDeskListener();
     }
 

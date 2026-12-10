@@ -39,24 +39,25 @@ Base URL: `https://<SCANNER_HOST>`
 | Endpoint | Method | Auth | Purpose |
 |---|---|---|---|
 | `/api/health` | `GET` | Public | Verify service mode (`api-only` / `full`) and auth status. |
-| `/api/session?desk=OPD1` | `GET` | `X-API-Key` or `Authorization: Bearer` | Creates a paired desk session and returns signed QR, mobile, SSE, and polling URLs. Omit `desk` to auto-generate a one-time ID (`OPD_XXXXXXXX`). |
-| `/api/qr?text=<URL>&token=<TOKEN>` | `GET` | `API_KEY` or desk `token` | Returns a `260x260` PNG QR image (`Content-Type: image/png`). |
-| `/api/patient-checkin?desk=OPD1` | `POST` | `API_KEY` or `X-Session-Token` | Stages decoded patient Aadhaar JSON for `desk` (10-minute TTL) and broadcasts to active SSE listeners. |
-| `/api/patient-checkin?desk=OPD1` | `GET` | `API_KEY` or `X-Session-Token` | Polls staged record (`status: "waiting"` or `status: "ready"`). Consumes and deletes the record on read unless `&peek=1` is passed. |
-| `/api/patient-checkin/stream?desk=OPD1&token=<TOKEN>` | `GET` | `API_KEY` or desk `token` | Server-Sent Events (`text/event-stream`) pushing `event: checkin` immediately when a phone scans a card. |
+| `/api/session` | `GET` | `X-API-Key` or `Authorization: Bearer` | Auto-generates a unique random 10-digit numeric `session_id` (e.g. `4829105736`) so concurrent devices never collide, and returns signed QR, mobile, SSE, and polling URLs. |
+| `/api/qr?text=<URL>&token=<TOKEN>` | `GET` | `API_KEY` or session `token` | Returns a `260x260` PNG QR image (`Content-Type: image/png`). |
+| `/api/patient-checkin?desk=<SESSION_ID>` | `POST` | `API_KEY` or `X-Session-Token` | Stages decoded patient Aadhaar JSON for `session_id` (10-minute TTL) and broadcasts to active SSE listeners. |
+| `/api/patient-checkin?desk=<SESSION_ID>` | `GET` | `API_KEY` or `X-Session-Token` | Polls staged record (`status: "waiting"` or `status: "ready"`). Consumes and deletes the record on read unless `&peek=1` is passed. |
+| `/api/patient-checkin/stream?desk=<SESSION_ID>&token=<TOKEN>` | `GET` | `API_KEY` or session `token` | Server-Sent Events (`text/event-stream`) pushing `event: checkin` immediately when a phone scans a card. |
 
-### `GET /api/session?desk=OPD1` Response (`200 OK`)
+### `GET /api/session` Response (`200 OK`)
 
 ```json
 {
-  "desk_id": "OPD1",
-  "session_token": "<10-min-hmac-token-scoped-to-OPD1>",
-  "mobile_url": "https://<SCANNER_HOST>/?desk=OPD1&mode=mobile&token=...",
-  "mobile_autosend_url": "https://<SCANNER_HOST>/?desk=OPD1&mode=mobile&autosend=1&token=...",
+  "session_id": "4829105736",
+  "desk_id": "4829105736",
+  "session_token": "<10-min-hmac-token-scoped-to-4829105736>",
+  "mobile_url": "https://<SCANNER_HOST>/?desk=4829105736&mode=mobile&token=...",
+  "mobile_autosend_url": "https://<SCANNER_HOST>/?desk=4829105736&mode=mobile&autosend=1&token=...",
   "qr_url": "https://<SCANNER_HOST>/api/qr?text=...&token=...",
   "qr_autosend_url": "https://<SCANNER_HOST>/api/qr?text=...&token=...",
-  "poll_url": "https://<SCANNER_HOST>/api/patient-checkin?desk=OPD1",
-  "stream_url": "https://<SCANNER_HOST>/api/patient-checkin/stream?desk=OPD1&token=...",
+  "poll_url": "https://<SCANNER_HOST>/api/patient-checkin?desk=4829105736",
+  "stream_url": "https://<SCANNER_HOST>/api/patient-checkin/stream?desk=4829105736&token=...",
   "ttl_seconds": 600
 }
 ```
@@ -293,11 +294,11 @@ $client = new AadhaarIntakeClient(
     getenv('AADHAAR_API_KEY') ?: ''
 );
 
-// Assign a desk ID per receptionist terminal (e.g. from logged-in counter session) or omit for one-time token
-$session = $client->createSession($_SESSION['counter_desk_id'] ?? 'OPD1');
+// Auto-generate a unique random 10-digit numeric session_id per registration screen (prevents multi-device collisions)
+$session = $client->createSession();
 ?>
 <div class="aadhaar-qr-box">
-  <p>Scan with phone camera to auto-fill patient details (Desk <?= htmlspecialchars($session['desk_id'], ENT_QUOTES, 'UTF-8') ?>)</p>
+  <p>Scan with phone camera to auto-fill patient details (Session <?= htmlspecialchars($session['session_id'], ENT_QUOTES, 'UTF-8') ?>)</p>
   <img src="<?= htmlspecialchars($session['qr_autosend_url'], ENT_QUOTES, 'UTF-8') ?>" width="200" height="200" alt="Pair Mobile Scanner" />
 </div>
 

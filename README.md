@@ -27,10 +27,10 @@ Ultra-HD, offline-first Aadhaar QR scanner built for clinical and reception desk
    └── Keeps patient PII strictly inside the browser until sent to the paired desk endpoint
 
 4. Cross-App Desk Pairing & ERP Check-In API (server.js)
-   ├── GET  /api/session?desk=OPD1      -> returns mobile URLs, pairing QR URL, SSE URL & polling URL
-   ├── GET  /api/qr?text=...            -> PNG pairing QR code for embedding inside PHP/Node.js forms
-   ├── POST /api/patient-checkin        -> stages structured JSON + JPEG & raw JP2 Base64 for desk_id (10 min TTL)
-   ├── GET  /api/patient-checkin?desk=  -> HTTP polling endpoint (auto-consumes record once read)
+   ├── GET  /api/session               -> auto-generates a random 10-digit numeric session_id + pairing QR, SSE & poll URLs
+   ├── GET  /api/qr?text=...           -> PNG pairing QR code for embedding inside PHP/Node.js forms
+   ├── POST /api/patient-checkin       -> stages structured JSON + JPEG & raw JP2 Base64 for session_id (10 min TTL)
+   ├── GET  /api/patient-checkin?session_id= -> HTTP polling endpoint (auto-consumes record once read)
    └── GET  /api/patient-checkin/stream -> Server-Sent Events (SSE) push stream for instant form auto-fill
 ```
 
@@ -57,23 +57,24 @@ Ultra-HD, offline-first Aadhaar QR scanner built for clinical and reception desk
 Because all `/api/*` routes include CORS headers (configurable via `ALLOWED_ORIGINS`), any external PHP or Node.js application can fetch patient demographics using a receptionist's phone in 3 steps:
 
 ### Step 1 — Request a Session from Your ERP
-Call `GET https://<SCANNER_HOST>/api/session?desk=OPD1` (or omit `desk` to receive an auto-generated one-time session ID like `OPD_8F3A19C2`).
+Call `GET https://<SCANNER_HOST>/api/session`. Every call automatically generates a unique random 10-digit numeric `session_id` (e.g. `4829105736`) so multiple receptionists or devices can scan concurrently without collisions (you may still pass `?session_id=` or `?desk=` if you want a custom ID).
 
 ```json
 {
-  "desk_id": "OPD1",
-  "mobile_url": "https://<SCANNER_HOST>/?desk=OPD1&mode=mobile",
-  "mobile_autosend_url": "https://<SCANNER_HOST>/?desk=OPD1&mode=mobile&autosend=1",
+  "session_id": "4829105736",
+  "desk_id": "4829105736",
+  "mobile_url": "https://<SCANNER_HOST>/?desk=4829105736&mode=mobile",
+  "mobile_autosend_url": "https://<SCANNER_HOST>/?desk=4829105736&mode=mobile&autosend=1",
   "qr_url": "https://<SCANNER_HOST>/api/qr?text=...",
   "qr_autosend_url": "https://<SCANNER_HOST>/api/qr?text=...",
-  "poll_url": "https://<SCANNER_HOST>/api/patient-checkin?desk=OPD1",
-  "stream_url": "https://<SCANNER_HOST>/api/patient-checkin/stream?desk=OPD1",
+  "poll_url": "https://<SCANNER_HOST>/api/patient-checkin?desk=4829105736",
+  "stream_url": "https://<SCANNER_HOST>/api/patient-checkin/stream?desk=4829105736",
   "ttl_seconds": 600
 }
 ```
 
 ### Step 2 — Show the Pairing QR on Your Registration Page
-Embed `<img src="<?= $session['qr_autosend_url'] ?>" width="200" height="200">` on your PHP or Node.js registration screen. When the receptionist scans it with their phone, the phone opens the Ultra-HD camera paired to that `desk_id`.
+Embed `<img src="<?= $session['qr_autosend_url'] ?>" width="200" height="200">` on your PHP or Node.js registration screen. When the receptionist scans it with their phone, the phone opens the Ultra-HD camera paired to that unique `session_id`.
 
 ### Step 3 — Receive Decoded Demographics (SSE Push or HTTP Polling)
 
@@ -87,7 +88,7 @@ Embed `<img src="<?= $session['qr_autosend_url'] ?>" width="200" height="200">` 
   });
   ```
 - **Server-Side Polling (PHP cURL / Node.js `fetch`)**:
-  - Poll `GET /api/patient-checkin?desk=OPD1`.
+  - Poll `GET /api/patient-checkin?session_id=4829105736` (or `?desk=4829105736`).
   - Returns `{ "status": "waiting" }` until scanned, then `{ "status": "ready", "data": { ... } }` and clears the staging entry immediately after read (add `&peek=1` to read without consuming).
 
 ---
@@ -123,14 +124,14 @@ You can switch the server into pure API-only mode either by changing `DEFAULT_DI
 | Route | Method | Auth | Description |
 |---|---|---|---|
 | `/api/health` | `GET` | Public | Returns `{ status, mode, ui_enabled, api_key_required, api_key_configured, environment }`. |
-| `/api/session?desk=OPD1` | `GET` | `API_KEY` | Returns `{ desk_id, session_token, mobile_url, mobile_autosend_url, qr_url, qr_autosend_url, poll_url, stream_url }`. |
-| `/api/qr?text=...` | `GET` | `API_KEY` or desk `token` | Generates a crisp 260×260 PNG QR code for mobile desk pairing. |
-| `/api/patient-checkin` | `POST` | `API_KEY` or desk `token` | Receives decoded Aadhaar JSON and stages it for `desk_id` (10-minute TTL). |
-| `/api/patient-checkin?desk=OPD1` | `GET` | `API_KEY` or desk `token` | Polls and consumes the staged Aadhaar JSON (`?peek=1` to read without consuming). |
-| `/api/patient-checkin/stream?desk=OPD1` | `GET` | `API_KEY` or desk `token` | Server-Sent Events (SSE) stream pushing `checkin` events immediately on scan. |
-| `/` | `GET` | UI *(JSON if UI disabled)* | Scanner UI & pairing workspace (or JSON status when `DISABLE_FRONTEND_UI=true`). |
-| `/mobile?desk=OPD1` | `GET` | UI | Shortcut redirect to `/?desk=OPD1&mode=mobile`. |
-| `/demo?desk=OPD1` | `GET` / `POST` | UI | Sample ERP Patient Registration desk (disabled when `DISABLE_FRONTEND_UI=true`). |
+| `/api/session` | `GET` | `API_KEY` | Generates a random 10-digit numeric `session_id` (or accepts optional `?session_id=`) and returns signed QR, mobile, SSE, and poll URLs. |
+| `/api/qr?text=...` | `GET` | `API_KEY` or session `token` | Generates a crisp 260×260 PNG QR code for mobile pairing. |
+| `/api/patient-checkin` | `POST` | `API_KEY` or session `token` | Receives decoded Aadhaar JSON and stages it for `session_id` / `desk_id` (10-minute TTL). |
+| `/api/patient-checkin?desk=<ID>` | `GET` | `API_KEY` or session `token` | Polls and consumes the staged Aadhaar JSON (`?peek=1` to read without consuming). |
+| `/api/patient-checkin/stream?desk=<ID>` | `GET` | `API_KEY` or session `token` | Server-Sent Events (SSE) stream pushing `checkin` events immediately on scan. |
+| `/` | `GET` | UI *(JSON if UI disabled)* | Scanner UI & random-session mobile pairing workspace (or JSON status when `DISABLE_FRONTEND_UI=true`). |
+| `/mobile` | `GET` | UI | Shortcut redirect to `/?desk=<RANDOM_ID>&mode=mobile`. |
+| `/demo` | `GET` / `POST` | UI | Sample ERP Patient Registration desk with auto-generated random numeric session ID. |
 
 > **Note on Email & Mobile Privacy (UIDAI Specification)**: UIDAI Secure QR codes intentionally omit plaintext email addresses and full 10-digit mobile numbers. Instead, they include `emailRegistered` / `mobileRegistered` flags, the last 4 digits of the mobile number (V2+), and 32-byte SHA-256 hashes (`emailHash` and `mobileHash`) positioned right before the 256-byte RSA signature so an ERP can optionally verify user-entered contact details offline.
 
@@ -140,15 +141,15 @@ You can switch the server into pure API-only mode either by changing `DEFAULT_DI
 
 ```
 .
-├── index.html                  # Redesigned scanner UI, desk pairing, verified record view & PHP/Node API guide
-├── server.js                   # Express server (port 3000), CORS, /api/session, /api/qr, /api/patient-checkin, /demo
+├── index.html                  # Redesigned scanner UI, random-session mobile pairing & verified record view
+├── server.js                   # Express server, CORS, /api/session, /api/qr, /api/patient-checkin, /demo
 ├── package.json                # Node.js scripts & dependencies (express, zxing-wasm, html5-qrcode, pako, qrcode)
 ├── metadata.json               # App metadata & camera iframe permission
 ├── css/
 │   ├── base.css                # Clinical Slate & Deep Teal tokens, typography, top bar & responsive shell
-│   └── components.css          # 2-column workspace, viewfinder brackets, identity record & integration panel
+│   └── components.css          # 2-column workspace, viewfinder brackets & single-view identity record
 ├── script/
-│   ├── main.js                 # UI controller, desk pairing, auto-send, SSE/polling sync & integration snippets
+│   ├── main.js                 # UI controller, random session pairing, auto-send & SSE/polling sync
 │   ├── modules/
 │   │   ├── image_enhance.js    # Xerox contrast/sharpen, anti-toner-bleed, adaptive threshold & smart crops
 │   │   ├── qr_engines.js       # 3-tier QR engine (zxing-wasm -> html5-qrcode -> jsQR) + Xerox deep scan
@@ -172,10 +173,10 @@ You can switch the server into pure API-only mode either by changing `DEFAULT_DI
 
 ## Environment Variables & Running Locally
 
-See `.env.example` for all supported variables:
-- `PORT` (default `3000`): HTTP server port.
-- `NODE_ENV` (`development` | `production`): Setting `production` makes `API_KEY` mandatory (fail-closed if unset).
-- `DISABLE_FRONTEND_UI` (`false` | `true`): Disables the web frontend and runs strictly in API-only mode.
+`server.js` automatically loads a `.env` file in the project root on startup (without overwriting already-exported shell/PM2 variables). See `.env.example` for all supported variables:
+- `PORT` (default `3001`, or set via environment): HTTP server port.
+- `NODE_ENV` (`development` | `production`): Setting `production` makes `API_KEY` mandatory (fail-closed `503` if unset).
+- `DISABLE_FRONTEND_UI` (`false` | `true`): Disables the web frontend (including `/ui-session` and `/demo`) and runs strictly in API-only mode.
 - `ALLOW_MOBILE_SCANNER_ONLY` (`false` | `true`): Optional companion to `DISABLE_FRONTEND_UI=true` that allows only signed mobile scanner URLs (`?mode=mobile&token=...`).
 - `API_KEY`: Secret key required on `/api/*` via `X-API-Key` or `Authorization: Bearer <API_KEY>` (optional in dev when unset, mandatory in production).
 - `REQUIRE_API_KEY` (`true` | `false`): Optional override in non-production environments (ignored in production).

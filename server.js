@@ -1,11 +1,37 @@
 import express from "express";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import QRCode from "qrcode";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// ─── Load local .env file automatically (never overwrites existing env vars) ─
+(function loadLocalEnvFile() {
+    const envPath = path.join(__dirname, ".env");
+    if (!fs.existsSync(envPath)) return;
+    try {
+        const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line || line.startsWith("#")) continue;
+            const eqIdx = line.indexOf("=");
+            if (eqIdx <= 0) continue;
+            const key = line.slice(0, eqIdx).trim();
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+            if (process.env[key] !== undefined && process.env[key] !== "") continue;
+            let val = line.slice(eqIdx + 1).trim();
+            if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+                val = val.slice(1, -1);
+            }
+            process.env[key] = val;
+        }
+    } catch {
+        // Ignore unreadable .env file
+    }
+})();
 
 // ─── Server Configuration & Feature Toggles ──────────────────────────────────
 // Flip these defaults directly in code OR override via environment variables (.env)
@@ -360,8 +386,8 @@ function getBaseOrigin(req) {
     return `${protocol}://${host}`;
 }
 
-function generateRoomToken() {
-    return `OPD_${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+function generateRandomSessionId() {
+    return String(crypto.randomInt(1000000000, 10000000000));
 }
 
 // ─── API Route: Health & Service Mode Inspection ─────────────────────────────
@@ -379,35 +405,37 @@ app.get("/api/health", (_req, res) => {
 });
 
 // ─── API Route: Session Descriptor for External PHP / Node.js ERPs ───────────
-// GET /api/session?desk=OPD1 (or omit desk to auto-generate a unique session token)
+// GET /api/session (auto-generates a unique random 10-digit numeric session_id per request;
+// optionally pass ?session_id= or ?desk= to use a custom ID)
 app.get("/api/session", requireApiAuth({ allowDeskToken: false }), (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
 
-    const rawDesk = String(req.query.desk || req.query.desk_id || "").trim();
-    let deskId;
+    const rawId = String(req.query.session_id || req.query.desk || req.query.desk_id || "").trim();
+    let sessionId;
     try {
-        deskId = rawDesk ? sanitizeDeskId(rawDesk) : generateRoomToken();
+        sessionId = rawId ? sanitizeDeskId(rawId) : generateRandomSessionId();
     } catch (err) {
-        return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid desk_id" });
+        return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid session_id" });
     }
 
     const origin = getBaseOrigin(req);
-    const sessionToken = createDeskSessionToken(deskId, SYNC_TTL_MS);
+    const sessionToken = createDeskSessionToken(sessionId, SYNC_TTL_MS);
     const tokenParam = `&token=${encodeURIComponent(sessionToken)}`;
 
-    const mobileUrl = `${origin}/?desk=${encodeURIComponent(deskId)}&mode=mobile${tokenParam}`;
-    const mobileAutosendUrl = `${origin}/?desk=${encodeURIComponent(deskId)}&mode=mobile&autosend=1${tokenParam}`;
+    const mobileUrl = `${origin}/?desk=${encodeURIComponent(sessionId)}&mode=mobile${tokenParam}`;
+    const mobileAutosendUrl = `${origin}/?desk=${encodeURIComponent(sessionId)}&mode=mobile&autosend=1${tokenParam}`;
 
     return res.json({
-        desk_id: deskId,
+        session_id: sessionId,
+        desk_id: sessionId,
         session_token: sessionToken,
         mobile_url: mobileUrl,
         mobile_autosend_url: mobileAutosendUrl,
         qr_url: `${origin}/api/qr?text=${encodeURIComponent(mobileUrl)}${tokenParam}`,
         qr_autosend_url: `${origin}/api/qr?text=${encodeURIComponent(mobileAutosendUrl)}${tokenParam}`,
-        poll_url: `${origin}/api/patient-checkin?desk=${encodeURIComponent(deskId)}`,
-        stream_url: `${origin}/api/patient-checkin/stream?desk=${encodeURIComponent(deskId)}${tokenParam}`,
+        poll_url: `${origin}/api/patient-checkin?desk=${encodeURIComponent(sessionId)}`,
+        stream_url: `${origin}/api/patient-checkin/stream?desk=${encodeURIComponent(sessionId)}${tokenParam}`,
         ttl_seconds: Math.round(SYNC_TTL_MS / 1000),
     });
 });
@@ -444,7 +472,17 @@ app.get(
 // GET  /api/patient-checkin?desk=OPD1 — polls staged payload for desk auto-fill
 function resolveCheckinDeskId(req) {
     const body = req.body && typeof req.body === "object" ? req.body : {};
-    const raw = String(req.query.desk || req.query.desk_id || req.query.room || body.desk_id || body.desk || body.room || "");
+    const raw = String(
+        req.query.session_id ||
+            req.query.desk ||
+            req.query.desk_id ||
+            req.query.room ||
+            body.session_id ||
+            body.desk_id ||
+            body.desk ||
+            body.room ||
+            ""
+    );
     try {
         return raw ? sanitizeDeskId(raw) : null;
     } catch {
@@ -460,13 +498,22 @@ app.post(
         res.setHeader("Cache-Control", "no-store");
 
         const body = req.body && typeof req.body === "object" ? req.body : {};
-        const deskId = String(req.query.desk || req.query.desk_id || body.desk_id || body.desk || body.room || "");
+        const deskId = String(
+            req.query.session_id ||
+                req.query.desk ||
+                req.query.desk_id ||
+                body.session_id ||
+                body.desk_id ||
+                body.desk ||
+                body.room ||
+                ""
+        );
         const payload = body.data ?? body.payload ?? body;
 
         if (!deskId) {
             return res.status(400).json({
                 success: false,
-                error: "Missing required parameter: desk_id (or ?desk=OPD1).",
+                error: "Missing required parameter: session_id (or desk_id).",
             });
         }
 
@@ -482,9 +529,9 @@ app.get(
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Cache-Control", "no-store");
 
-        const deskId = String(req.query.desk || req.query.desk_id || req.query.room || "");
+        const deskId = String(req.query.session_id || req.query.desk || req.query.desk_id || req.query.room || "");
         if (!deskId) {
-            return res.status(400).json({ status: "error", message: "Missing required parameter: desk" });
+            return res.status(400).json({ status: "error", message: "Missing required parameter: session_id (or desk)" });
         }
 
         const peek = req.query.peek === "1" || req.query.peek === "true";
@@ -493,6 +540,7 @@ app.get(
         if (payload !== null) {
             return res.json({
                 status: "ready",
+                session_id: deskId,
                 desk_id: deskId,
                 message: "Patient Aadhaar record ready for ERP auto-fill.",
                 data: payload,
@@ -501,8 +549,9 @@ app.get(
 
         return res.json({
             status: "waiting",
+            session_id: deskId,
             desk_id: deskId,
-            message: `Listening on desk ${deskId} for mobile scan...`,
+            message: `Listening on session ${deskId} for mobile scan...`,
         });
     }
 );
@@ -512,7 +561,7 @@ app.get(
     "/api/patient-checkin/stream",
     requireApiAuth({ allowDeskToken: true, resolveDeskId: resolveCheckinDeskId }),
     (req, res) => {
-        const rawDesk = String(req.query.desk || req.query.desk_id || req.query.room || "");
+        const rawDesk = String(req.query.session_id || req.query.desk || req.query.desk_id || req.query.room || "");
         let deskId;
         try {
             deskId = sanitizeDeskId(rawDesk);
@@ -639,10 +688,52 @@ app.use(
     })
 );
 
+// ─── Route: Built-In UI Session Bootstrap (disabled in API-only mode) ────────
+// Mints a short-lived, desk-scoped HMAC session token for the built-in desktop
+// web UI so QR image, SSE, and polling work when API_KEY is enforced in production
+// without ever exposing the master API_KEY to the browser.
+app.get("/ui-session", (req, res) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+
+    if (REQUIRE_API_KEY && !CONFIGURED_API_KEY) {
+        return res.status(503).json({
+            error: "Server is running in production mode without API_KEY configured. Set API_KEY in .env (or set NODE_ENV=development for testing) and restart.",
+        });
+    }
+
+    const rawId = String(req.query.session_id || req.query.desk || "").trim();
+    let sessionId;
+    try {
+        sessionId = rawId ? sanitizeDeskId(rawId) : generateRandomSessionId();
+    } catch (err) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid session_id" });
+    }
+
+    const autosend = req.query.autosend === "1" || req.query.autosend === "true";
+    const origin = getBaseOrigin(req);
+    const sessionToken = createDeskSessionToken(sessionId, SYNC_TTL_MS);
+    const tokenParam = `&token=${encodeURIComponent(sessionToken)}`;
+    const autosendParam = autosend ? "&autosend=1" : "";
+
+    const mobileUrl = `${origin}/?desk=${encodeURIComponent(sessionId)}&mode=mobile${autosendParam}${tokenParam}`;
+
+    return res.json({
+        session_id: sessionId,
+        desk_id: sessionId,
+        session_token: sessionToken,
+        mobile_url: mobileUrl,
+        qr_url: `/api/qr?text=${encodeURIComponent(mobileUrl)}${tokenParam}`,
+        stream_url: `/api/patient-checkin/stream?desk=${encodeURIComponent(sessionId)}${tokenParam}`,
+        ttl_seconds: Math.round(SYNC_TTL_MS / 1000),
+    });
+});
+
 // ─── Route: Mobile Scanner Shortcut ──────────────────────────────────────────
 app.get("/mobile", (req, res) => {
-    const desk = String(req.query.desk || "OPD1").trim().replace(/[^a-zA-Z0-9_\-]/g, "") || "OPD1";
-    return res.redirect(`/?desk=${encodeURIComponent(desk)}&mode=mobile`);
+    const raw = String(req.query.session_id || req.query.desk || "").trim().replace(/[^a-zA-Z0-9_\-]/g, "");
+    const sessionId = raw || generateRandomSessionId();
+    return res.redirect(`/?desk=${encodeURIComponent(sessionId)}&mode=mobile`);
 });
 
 // ─── Route: Demo ERP Registration Screen (tests POST /api/patient-checkin) ───
@@ -660,8 +751,8 @@ function renderDemoRegistrationPage(req, res) {
         </div>`;
     }
 
-    const rawDesk = String(req.query.desk || "OPD1").trim().replace(/[^a-zA-Z0-9_\-]/g, "");
-    const deskId = rawDesk || generateRoomToken();
+    const rawDesk = String(req.query.session_id || req.query.desk || "").trim().replace(/[^a-zA-Z0-9_\-]/g, "");
+    const deskId = rawDesk || generateRandomSessionId();
     const origin = getBaseOrigin(req);
     const sessionToken = createDeskSessionToken(deskId, SYNC_TTL_MS);
     const tokenParam = `&token=${encodeURIComponent(sessionToken)}`;

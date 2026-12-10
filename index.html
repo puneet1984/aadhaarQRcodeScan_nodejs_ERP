@@ -46,12 +46,11 @@
             <nav class="topbar-nav" id="topbar-nav" aria-label="Primary navigation">
                 <a href="#scanner-section" class="nav-link">Scanner</a>
                 <a href="#mobile-pair-sheet" class="nav-link" id="nav-pair-link">Phone Pairing</a>
-                <a href="#integration-section" class="nav-link" id="nav-api-link">PHP &amp; Node API</a>
             </nav>
 
             <div class="topbar-action">
-                <span class="mobile-desk-label is-hidden" id="mobile-desk-label">Desk OPD1</span>
-                <a id="header-erp-demo" class="btn-header" href="/demo?desk=OPD1">ERP Desk Demo</a>
+                <span class="mobile-desk-label is-hidden" id="mobile-desk-label">Session</span>
+                <a id="header-erp-demo" class="btn-header" href="/demo">ERP Desk Demo</a>
             </div>
         </div>
     </header>
@@ -60,7 +59,7 @@
         <div class="page-intro" id="page-intro">
             <h1 class="page-title" id="page-title">Patient Identity Scanner</h1>
             <p class="page-meta" id="appbar-subtitle">
-                Desk <span class="mono-inline" id="desk-chip">OPD1</span>
+                Session <span class="mono-inline" id="desk-chip">—</span>
                 <span aria-hidden="true">&middot;</span>
                 <span>1440p / 4K Optical Capture</span>
                 <span aria-hidden="true">&middot;</span>
@@ -199,32 +198,33 @@
                 </div>
 
                 <div class="pair-form">
-                    <label class="field-label" for="desk-id-input">Desk or Session ID</label>
+                    <label class="field-label" for="desk-id-input">Random Session ID</label>
                     <div class="input-action-row">
                         <input
                             type="text"
                             id="desk-id-input"
                             class="text-input mono-inline"
-                            value="OPD1"
+                            value=""
                             maxlength="32"
-                            placeholder="e.g. OPD1"
+                            placeholder="10-digit session ID"
                             autocomplete="off"
                         />
                         <button type="button" class="btn btn-secondary btn-sm" id="btn-apply-desk">Apply</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-new-session" title="Generate a new random numeric session ID">New ID</button>
                     </div>
 
                     <label class="checkbox-row" for="chk-autosend">
                         <input type="checkbox" id="chk-autosend" checked />
-                        <span>Auto-send record to desk immediately on scan</span>
+                        <span>Auto-send record to session immediately on scan</span>
                     </label>
 
                     <div class="pair-actions">
                         <button type="button" class="btn btn-primary btn-sm" id="btn-copy-mobile-link">Copy Mobile Link</button>
-                        <a id="link-erp-demo" class="btn btn-secondary btn-sm" href="/demo?desk=OPD1">Open ERP Demo</a>
+                        <a id="link-erp-demo" class="btn btn-secondary btn-sm" href="/demo">Open ERP Demo</a>
                     </div>
 
                     <div class="pair-listen-line" id="pair-listen-status">
-                        Listening for phone scan on desk OPD1
+                        Initializing session...
                     </div>
                 </div>
             </aside>
@@ -292,7 +292,7 @@
 
                     <div class="transfer-controls">
                         <button class="btn btn-primary btn-full" id="btn-send-erp" type="button">
-                            Send to ERP Desk (<span id="send-desk-label" class="mono-inline">OPD1</span>)
+                            Send to ERP Session (<span id="send-desk-label" class="mono-inline">—</span>)
                         </button>
                         <div class="erp-send-status" id="erp-send-status" role="status" aria-live="polite"></div>
                     </div>
@@ -308,31 +308,6 @@
                         <pre id="decoded-json-preview" class="json-preview is-hidden"></pre>
                     </div>
                 </aside>
-            </div>
-        </section>
-
-        <!-- ─── External PHP & Node.js Integration Guide ───────────────────── -->
-        <section class="panel integration-panel" id="integration-section">
-            <div class="integration-head">
-                <div>
-                    <h2>Connect a PHP or Node.js App</h2>
-                    <p class="panel-sub">
-                        Generate a session QR from your ERP, scan on any phone, and fetch decoded demographics via SSE or HTTP polling.
-                    </p>
-                </div>
-                <div class="segmented-tabs" role="tablist" aria-label="Integration language">
-                    <button type="button" class="seg-btn active" data-lang="php" role="tab" aria-selected="true">PHP + JS</button>
-                    <button type="button" class="seg-btn" data-lang="node" role="tab" aria-selected="false">Node.js</button>
-                    <button type="button" class="seg-btn" data-lang="flow" role="tab" aria-selected="false">API Endpoints</button>
-                </div>
-            </div>
-
-            <div class="integration-body">
-                <div class="code-toolbar">
-                    <span class="code-caption" id="integration-caption">Call GET /api/session from PHP, display the QR, and listen for the scan.</span>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-snippet">Copy Snippet</button>
-                </div>
-                <pre class="code-block" id="integration-code"></pre>
             </div>
         </section>
     </main>
