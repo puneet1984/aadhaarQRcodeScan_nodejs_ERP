@@ -154,7 +154,14 @@ async function updateDeskUi() {
         currentSessionToken = payload.session_token;
         currentMobilePairingUrl = payload.mobile_url || getMobileScannerUrl(currentDeskId);
         if (dom.mobilePairQr) {
-            dom.mobilePairQr.src = payload.qr_url;
+            const nextQrSrc = payload.qr_data_url || payload.qr_url;
+            dom.mobilePairQr.onerror = () => {
+                if (dom.pairListenStatus) {
+                    dom.pairListenStatus.textContent =
+                        "QR image failed to load. Check server /api/health or reverse proxy settings.";
+                }
+            };
+            dom.mobilePairQr.src = nextQrSrc;
         }
         if (dom.pairListenStatus) {
             dom.pairListenStatus.textContent = `Listening for phone scan on session ${currentDeskId}`;

@@ -9,27 +9,39 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // ─── Load local .env file automatically (never overwrites existing env vars) ─
+const LOADED_ENV_FILES = [];
 (function loadLocalEnvFile() {
-    const envPath = path.join(__dirname, ".env");
-    if (!fs.existsSync(envPath)) return;
-    try {
-        const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
-        for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line || line.startsWith("#")) continue;
-            const eqIdx = line.indexOf("=");
-            if (eqIdx <= 0) continue;
-            const key = line.slice(0, eqIdx).trim();
-            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-            if (process.env[key] !== undefined && process.env[key] !== "") continue;
-            let val = line.slice(eqIdx + 1).trim();
-            if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-                val = val.slice(1, -1);
+    const candidates = Array.from(
+        new Set([path.join(__dirname, ".env"), path.resolve(process.cwd(), ".env")])
+    );
+    for (const envPath of candidates) {
+        if (!fs.existsSync(envPath)) continue;
+        try {
+            const raw = fs.readFileSync(envPath, "utf8").replace(/^\uFEFF/, "");
+            const lines = raw.split(/\r?\n/);
+            for (const rawLine of lines) {
+                const line = rawLine.trim().replace(/^export\s+/, "");
+                if (!line || line.startsWith("#")) continue;
+                const eqIdx = line.indexOf("=");
+                if (eqIdx <= 0) continue;
+                const key = line.slice(0, eqIdx).trim();
+                if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+                if (process.env[key] !== undefined && process.env[key] !== "") continue;
+                let val = line.slice(eqIdx + 1).trim();
+                const isQuoted =
+                    (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+                    (val.startsWith("'") && val.endsWith("'") && val.length >= 2);
+                if (isQuoted) {
+                    val = val.slice(1, -1);
+                } else {
+                    val = val.replace(/\s+#.*$/, "").trim();
+                }
+                process.env[key] = val;
             }
-            process.env[key] = val;
+            LOADED_ENV_FILES.push(path.basename(envPath));
+        } catch {
+            // Ignore unreadable .env file
         }
-    } catch {
-        // Ignore unreadable .env file
     }
 })();
 
@@ -64,10 +76,14 @@ const REQUIRE_API_KEY = IS_PRODUCTION
     ? true
     : parseEnvBool(process.env.REQUIRE_API_KEY, Boolean(CONFIGURED_API_KEY));
 
-// Ephemeral HMAC key for short-lived desk-scoped tokens (lets phones & browser SSE
-// authenticate to a single desk without ever exposing the master API_KEY to clients).
+// HMAC key for short-lived desk-scoped tokens (lets phones & browser SSE
+// authenticate to a single session without ever exposing the master API_KEY to clients).
+// When API_KEY is set, deriving via HMAC ensures PM2 cluster workers share the same key.
 const SESSION_SIGNING_SECRET =
-    String(process.env.SESSION_SIGNING_SECRET || "").trim() || crypto.randomBytes(32).toString("hex");
+    String(process.env.SESSION_SIGNING_SECRET || "").trim() ||
+    (CONFIGURED_API_KEY
+        ? crypto.createHmac("sha256", CONFIGURED_API_KEY).update("aadhaar-intake-session-signing-v1").digest("hex")
+        : crypto.randomBytes(32).toString("hex"));
 
 const SYNC_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_ACTIVE_DESKS = 500;
@@ -376,14 +392,84 @@ function consumeStagedCheckin(rawDeskId, { peek = false } = {}) {
     }
 }
 
+const CONFIGURED_PUBLIC_BASE_URL = (() => {
+    const raw = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+    if (!raw) return "";
+    try {
+        const parsed = new URL(raw);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            return `${parsed.protocol}//${parsed.host}`;
+        }
+    } catch {
+        // Ignore malformed PUBLIC_BASE_URL
+    }
+    return "";
+})();
+
+function isLocalOrIpHost(hostHeader) {
+    const clean = String(hostHeader || "").trim().toLowerCase();
+    // Strip port from IPv4/hostname or bracketed IPv6
+    const hostname = clean.startsWith("[")
+        ? clean.slice(1, clean.indexOf("]") > 0 ? clean.indexOf("]") : clean.length)
+        : clean.split(":")[0];
+    if (!hostname || hostname === "localhost" || hostname === "::1" || hostname.endsWith(".localhost")) {
+        return true;
+    }
+    // IPv4 literal (e.g., 127.0.0.1, 192.168.1.5, 10.0.0.2)
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) {
+        return true;
+    }
+    return false;
+}
+
 function getBaseOrigin(req) {
+    if (CONFIGURED_PUBLIC_BASE_URL) {
+        return CONFIGURED_PUBLIC_BASE_URL;
+    }
+
+    const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || `localhost:${PORT}`)
+        .split(",")[0]
+        .trim();
+
     const protoHeader = req.headers["x-forwarded-proto"];
-    const protocol =
-        typeof protoHeader === "string"
-            ? protoHeader.split(",")[0].trim()
-            : req.protocol || "http";
-    const host = req.headers["x-forwarded-host"] || req.headers.host || `localhost:${PORT}`;
-    return `${protocol}://${host}`;
+    const forwardedHeader = String(req.headers.forwarded || "");
+    const forwardedProtoMatch = forwardedHeader.match(/proto=(https?)/i);
+
+    let protocol = "";
+    if (typeof protoHeader === "string" && protoHeader.trim()) {
+        protocol = protoHeader.split(",")[0].trim().toLowerCase();
+    } else if (forwardedProtoMatch) {
+        protocol = forwardedProtoMatch[1].toLowerCase();
+    } else if (
+        String(req.headers["x-forwarded-ssl"] || "").toLowerCase() === "on" ||
+        String(req.headers["front-end-https"] || "").toLowerCase() === "on"
+    ) {
+        protocol = "https";
+    } else {
+        // Check same-host Origin / Referer (browsers always send https:// when page is loaded over HTTPS)
+        for (const hdr of [req.headers.origin, req.headers.referer]) {
+            if (typeof hdr !== "string" || !hdr.trim()) continue;
+            try {
+                const u = new URL(hdr);
+                if (u.host.toLowerCase() === rawHost.toLowerCase() && (u.protocol === "https:" || u.protocol === "http:")) {
+                    protocol = u.protocol.replace(":", "");
+                    break;
+                }
+            } catch {
+                // Ignore invalid header URL
+            }
+        }
+    }
+
+    if (protocol !== "https" && protocol !== "http") {
+        // Mobile camera access (getUserMedia) requires HTTPS on all non-local domains;
+        // default to https:// for public domains even if a reverse proxy omits X-Forwarded-Proto.
+        protocol = isLocalOrIpHost(rawHost) ? req.protocol || "http" : "https";
+    } else if (protocol === "http" && !isLocalOrIpHost(rawHost) && !protoHeader && !forwardedProtoMatch) {
+        protocol = "https";
+    }
+
+    return `${protocol}://${rawHost}`;
 }
 
 function generateRandomSessionId() {
@@ -404,10 +490,25 @@ app.get("/api/health", (_req, res) => {
     });
 });
 
+const QR_RENDER_OPTIONS = {
+    width: 260,
+    margin: 2,
+    errorCorrectionLevel: "M",
+    color: { dark: "#0F1D2C", light: "#FFFFFF" },
+};
+
+async function renderQrDataUrl(text) {
+    try {
+        return await QRCode.toDataURL(text, QR_RENDER_OPTIONS);
+    } catch {
+        return null;
+    }
+}
+
 // ─── API Route: Session Descriptor for External PHP / Node.js ERPs ───────────
 // GET /api/session (auto-generates a unique random 10-digit numeric session_id per request;
 // optionally pass ?session_id= or ?desk= to use a custom ID)
-app.get("/api/session", requireApiAuth({ allowDeskToken: false }), (req, res) => {
+app.get("/api/session", requireApiAuth({ allowDeskToken: false }), async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
 
@@ -425,6 +526,10 @@ app.get("/api/session", requireApiAuth({ allowDeskToken: false }), (req, res) =>
 
     const mobileUrl = `${origin}/?desk=${encodeURIComponent(sessionId)}&mode=mobile${tokenParam}`;
     const mobileAutosendUrl = `${origin}/?desk=${encodeURIComponent(sessionId)}&mode=mobile&autosend=1${tokenParam}`;
+    const [qrDataUrl, qrAutosendDataUrl] = await Promise.all([
+        renderQrDataUrl(mobileUrl),
+        renderQrDataUrl(mobileAutosendUrl),
+    ]);
 
     return res.json({
         session_id: sessionId,
@@ -434,6 +539,8 @@ app.get("/api/session", requireApiAuth({ allowDeskToken: false }), (req, res) =>
         mobile_autosend_url: mobileAutosendUrl,
         qr_url: `${origin}/api/qr?text=${encodeURIComponent(mobileUrl)}${tokenParam}`,
         qr_autosend_url: `${origin}/api/qr?text=${encodeURIComponent(mobileAutosendUrl)}${tokenParam}`,
+        qr_data_url: qrDataUrl,
+        qr_autosend_data_url: qrAutosendDataUrl,
         poll_url: `${origin}/api/patient-checkin?desk=${encodeURIComponent(sessionId)}`,
         stream_url: `${origin}/api/patient-checkin/stream?desk=${encodeURIComponent(sessionId)}${tokenParam}`,
         ttl_seconds: Math.round(SYNC_TTL_MS / 1000),
@@ -453,10 +560,7 @@ app.get(
         try {
             const pngBuffer = await QRCode.toBuffer(text, {
                 type: "png",
-                width: 260,
-                margin: 2,
-                errorCorrectionLevel: "M",
-                color: { dark: "#0F1D2C", light: "#FFFFFF" },
+                ...QR_RENDER_OPTIONS,
             });
             res.setHeader("Content-Type", "image/png");
             res.setHeader("Cache-Control", "no-store");
@@ -692,7 +796,7 @@ app.use(
 // Mints a short-lived, desk-scoped HMAC session token for the built-in desktop
 // web UI so QR image, SSE, and polling work when API_KEY is enforced in production
 // without ever exposing the master API_KEY to the browser.
-app.get("/ui-session", (req, res) => {
+app.get("/ui-session", async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
 
@@ -717,6 +821,7 @@ app.get("/ui-session", (req, res) => {
     const autosendParam = autosend ? "&autosend=1" : "";
 
     const mobileUrl = `${origin}/?desk=${encodeURIComponent(sessionId)}&mode=mobile${autosendParam}${tokenParam}`;
+    const qrDataUrl = await renderQrDataUrl(mobileUrl);
 
     return res.json({
         session_id: sessionId,
@@ -724,6 +829,7 @@ app.get("/ui-session", (req, res) => {
         session_token: sessionToken,
         mobile_url: mobileUrl,
         qr_url: `/api/qr?text=${encodeURIComponent(mobileUrl)}${tokenParam}`,
+        qr_data_url: qrDataUrl,
         stream_url: `/api/patient-checkin/stream?desk=${encodeURIComponent(sessionId)}${tokenParam}`,
         ttl_seconds: Math.round(SYNC_TTL_MS / 1000),
     });
@@ -737,7 +843,7 @@ app.get("/mobile", (req, res) => {
 });
 
 // ─── Route: Demo ERP Registration Screen (tests POST /api/patient-checkin) ───
-function renderDemoRegistrationPage(req, res) {
+async function renderDemoRegistrationPage(req, res) {
     let savedAlertHtml = "";
     if (req.method === "POST") {
         const patientName = escapeHtml(req.body?.patient_name || "");
@@ -757,7 +863,9 @@ function renderDemoRegistrationPage(req, res) {
     const sessionToken = createDeskSessionToken(deskId, SYNC_TTL_MS);
     const tokenParam = `&token=${encodeURIComponent(sessionToken)}`;
     const mobileScannerUrl = `${origin}/?desk=${encodeURIComponent(deskId)}&mode=mobile&autosend=1${tokenParam}`;
-    const qrImgUrl = `/api/qr?text=${encodeURIComponent(mobileScannerUrl)}${tokenParam}`;
+    const qrImgUrl =
+        (await renderQrDataUrl(mobileScannerUrl)) ||
+        `/api/qr?text=${encodeURIComponent(mobileScannerUrl)}${tokenParam}`;
 
     res.type("html").send(`<!DOCTYPE html>
 <html lang="en">
@@ -995,10 +1103,14 @@ app.use(express.static(__dirname));
 
 app.listen(PORT, HOST, () => {
     const modeLabel = DISABLE_FRONTEND_UI ? "API-ONLY" : "FULL UI + API";
+    const envLabel = IS_PRODUCTION ? "production" : "development";
+    const envFileLabel = LOADED_ENV_FILES.length > 0 ? "loaded" : "not found";
     const authLabel = REQUIRE_API_KEY
         ? CONFIGURED_API_KEY
             ? "MANDATORY (API_KEY configured)"
-            : "MANDATORY (WARNING: API_KEY missing — failing closed)"
+            : "MANDATORY (WARNING: API_KEY missing — failing closed with 503)"
         : "OPTIONAL (testing mode)";
-    console.log(`Aadhaar Intake listening on http://${HOST}:${PORT} | Mode: ${modeLabel} | Auth: ${authLabel}`);
+    console.log(
+        `Aadhaar Intake listening on http://${HOST}:${PORT} | Env: ${envLabel} (.env ${envFileLabel}) | Mode: ${modeLabel} | Auth: ${authLabel}`
+    );
 });

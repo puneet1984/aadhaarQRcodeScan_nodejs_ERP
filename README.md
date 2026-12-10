@@ -67,6 +67,8 @@ Call `GET https://<SCANNER_HOST>/api/session`. Every call automatically generate
   "mobile_autosend_url": "https://<SCANNER_HOST>/?desk=4829105736&mode=mobile&autosend=1",
   "qr_url": "https://<SCANNER_HOST>/api/qr?text=...",
   "qr_autosend_url": "https://<SCANNER_HOST>/api/qr?text=...",
+  "qr_data_url": "data:image/png;base64,...",
+  "qr_autosend_data_url": "data:image/png;base64,...",
   "poll_url": "https://<SCANNER_HOST>/api/patient-checkin?desk=4829105736",
   "stream_url": "https://<SCANNER_HOST>/api/patient-checkin/stream?desk=4829105736",
   "ttl_seconds": 600
@@ -181,6 +183,7 @@ You can switch the server into pure API-only mode either by changing `DEFAULT_DI
 - `API_KEY`: Secret key required on `/api/*` via `X-API-Key` or `Authorization: Bearer <API_KEY>` (optional in dev when unset, mandatory in production).
 - `REQUIRE_API_KEY` (`true` | `false`): Optional override in non-production environments (ignored in production).
 - `ALLOWED_ORIGINS`: Comma-separated list of explicit allowed browser origins for `/api/*` CORS (required for browser SSE/fetch when `API_KEY` is enforced).
+- `PUBLIC_BASE_URL` *(optional)*: Explicit public origin (e.g. `https://scanner.example.com`) for generated mobile QR and API URLs. When omitted, public domains automatically default to `https://` even if a reverse proxy omits `X-Forwarded-Proto`.
 
 ```bash
 npm install
