@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Aadhaar QR Code Reader</title>
+    <meta name="title" content="Aadhaar QR Code Reader" />
+    <meta name="description"
+        content="Offline Aadhaar Secure QR &amp; Legacy XML scanner — Ultra-HD (1440p/4K) camera with zxing-wasm, Xerox photocopy boost, mobile desk pairing, and PHP/Node.js ERP API." />
+    <meta name="keywords"
+        content="Aadhaar, QR code, scanner, offline, UIDAI, zxing-wasm, html5-qrcode, ERP, PHP, Node.js, patient intake" />
+
+    <meta name="robots" content="index, follow" />
+    <link rel="icon" type="image/svg+xml"
+        href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B6E6E'/%3E%3Cpath d='M8 12V9a1 1 0 0 1 1-1h3M20 8h3a1 1 0 0 1 1 1v3M24 20v3a1 1 0 0 1-1 1h-3M12 24H9a1 1 0 0 1-1-1v-3' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' fill='none'/%3E%3Crect x='12' y='12' width='8' height='8' rx='1.5' fill='%23fff'/%3E%3C/svg%3E" />
+    <meta name="application-name" content="Aadhaar QR Code Reader" />
+    <meta name="theme-color" content="#0B6E6E" />
+    <meta property="og:title" content="Aadhaar QR Code Reader" />
+    <meta property="og:site_name" content="Aadhaar QR Code Reader" />
+    <meta property="og:description"
+        content="Offline Aadhaar Secure QR &amp; Legacy XML scanner — Ultra-HD (1440p/4K) camera with zxing-wasm, Xerox photocopy boost, mobile desk pairing, and PHP/Node.js ERP API." />
+    <meta property="og:type" content="website" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+
+    <link rel="stylesheet" href="./css/base.css" />
+    <link rel="stylesheet" href="./css/components.css" />
+</head>
+
+<body>
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a href="/" class="brand">
+                <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                    <rect width="28" height="28" rx="7" fill="#0B6E6E" />
+                    <path d="M7.5 11V8.5a1 1 0 0 1 1-1H11M17 7.5h2.5a1 1 0 0 1 1 1V11M20.5 17v2.5a1 1 0 0 1-1 1H17M11 20.5H8.5a1 1 0 0 1-1-1V17"
+                        stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" />
+                    <rect x="11" y="11" width="6" height="6" rx="1.2" fill="#FFFFFF" />
+                </svg>
+                <span class="brand-name">Aadhaar Intake</span>
+            </a>
+
+            <nav class="topbar-nav" id="topbar-nav" aria-label="Primary navigation">
+                <a href="#scanner-section" class="nav-link">Scanner</a>
+                <a href="#mobile-pair-sheet" class="nav-link" id="nav-pair-link">Phone Pairing</a>
+                <a href="#integration-section" class="nav-link" id="nav-api-link">PHP &amp; Node API</a>
+            </nav>
+
+            <div class="topbar-action">
+                <span class="mobile-desk-label is-hidden" id="mobile-desk-label">Desk OPD1</span>
+                <a id="header-erp-demo" class="btn-header" href="/demo?desk=OPD1">ERP Desk Demo</a>
+            </div>
+        </div>
+    </header>
+
+    <main class="shell">
+        <div class="page-intro" id="page-intro">
+            <h1 class="page-title" id="page-title">Patient Identity Scanner</h1>
+            <p class="page-meta" id="appbar-subtitle">
+                Desk <span class="mono-inline" id="desk-chip">OPD1</span>
+                <span aria-hidden="true">&middot;</span>
+                <span>1440p / 4K Optical Capture</span>
+                <span aria-hidden="true">&middot;</span>
+                <span>Offline Browser Decode</span>
+            </p>
+        </div>
+
+        <!-- ─── Main Two-Column Scanner + Mobile Pairing Workspace ─────────── -->
+        <div class="workspace-grid" id="workspace-grid">
+            <section class="panel scanner-panel" id="scanner-section">
+                <div class="panel-head">
+                    <div>
+                        <h2>Scan Aadhaar QR</h2>
+                        <p class="panel-sub">Align original card or Xerox copy inside the frame, or upload a photo.</p>
+                    </div>
+                    <button class="btn-ghost btn-mobile-pair-toggle" id="btn-toggle-pair" type="button">
+                        Phone QR
+                    </button>
+                </div>
+
+                <div class="scanner-wrap">
+                    <video id="video" autoplay playsinline muted></video>
+                    <div id="html5-qrcode-region" class="is-hidden"></div>
+                    <canvas id="canvas"></canvas>
+
+                    <div class="scan-overlay" id="scan-overlay">
+                        <div class="scan-frame" aria-hidden="true">
+                            <span class="corner corner-tl"></span>
+                            <span class="corner corner-tr"></span>
+                            <span class="corner corner-bl"></span>
+                            <span class="corner corner-br"></span>
+                            <div class="scan-line"></div>
+                        </div>
+                    </div>
+                    <div class="scan-dim" id="scan-dim"></div>
+
+                    <button
+                        class="torch-fab is-hidden"
+                        id="btn-torch"
+                        type="button"
+                        aria-pressed="false"
+                        title="Toggle camera flashlight"
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                        </svg>
+                        <span id="torch-label">Flash Off</span>
+                    </button>
+
+                    <div id="placeholder" role="button" tabindex="0" aria-label="Start Camera">
+                        <div class="placeholder-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                                <circle cx="12" cy="13" r="3" />
+                            </svg>
+                        </div>
+                        <div class="placeholder-title">Camera Ready</div>
+                        <p>
+                            Tap here or click Start Camera to scan in 1440p / 4K, or pair a smartphone using the desk QR code.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="toolbar">
+                    <button class="btn btn-primary" id="btn-start" type="button">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                            <circle cx="12" cy="13" r="3" />
+                        </svg>
+                        <span id="btn-start-label">Start Camera</span>
+                    </button>
+
+                    <button class="btn btn-secondary" id="btn-switch" type="button" disabled title="Switch front or rear camera">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+                            <path d="M21 3v5h-5" />
+                            <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+                            <path d="M3 21v-5h5" />
+                        </svg>
+                        <span>Flip</span>
+                    </button>
+
+                    <button class="btn btn-secondary" id="btn-upload" type="button">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                            <polyline points="17 8 12 3 7 8" />
+                            <line x1="12" y1="3" x2="12" y2="15" />
+                        </svg>
+                        <span>Upload</span>
+                    </button>
+                    <input type="file" id="file-input" accept="image/*" />
+                </div>
+
+                <div class="xerox-bar is-hidden" id="camera-tools-bar">
+                    <button class="btn btn-accent-soft" id="btn-deep-scan" type="button" title="Capture a high-resolution hardware photo and run multi-pass Xerox decoding">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="8" />
+                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                        </svg>
+                        <span>Deep Scan (Xerox)</span>
+                    </button>
+                    <div class="zoom-control" id="zoom-control">
+                        <label for="zoom-slider" class="zoom-label">Zoom <span id="zoom-value" class="mono-inline">1.0x</span></label>
+                        <input type="range" id="zoom-slider" class="zoom-slider" min="1" max="3" step="0.1" value="1" />
+                    </div>
+                </div>
+
+                <div class="engine-bar">
+                    <label for="engine-select" class="engine-label">Decoder Engine</label>
+                    <select id="engine-select" class="engine-select" aria-label="QR Decoder Engine">
+                        <option value="auto">Auto: ZXing WASM + Xerox Boost</option>
+                        <option value="zxing">ZXing WASM (tryHarder)</option>
+                        <option value="html5-qrcode">html5-qrcode Fallback</option>
+                    </select>
+                </div>
+
+                <div class="status-bar" role="status" aria-live="polite">
+                    <span class="dot" id="dot" aria-hidden="true"></span>
+                    <span id="status-text">Ready to scan</span>
+                </div>
+            </section>
+
+            <!-- ─── Companion Desk Pairing Panel ──────────────────────────── -->
+            <aside class="panel pair-panel" id="mobile-pair-sheet">
+                <div class="panel-head">
+                    <div>
+                        <h2>Pair Mobile Phone</h2>
+                        <p class="panel-sub">Scan with any phone camera to stream decoded records to this desk.</p>
+                    </div>
+                </div>
+
+                <div class="pair-qr-stage">
+                    <div class="pair-qr-frame">
+                        <img id="mobile-pair-qr" alt="Mobile scanner pairing QR code" width="200" height="200" />
+                    </div>
+                </div>
+
+                <div class="pair-form">
+                    <label class="field-label" for="desk-id-input">Desk or Session ID</label>
+                    <div class="input-action-row">
+                        <input
+                            type="text"
+                            id="desk-id-input"
+                            class="text-input mono-inline"
+                            value="OPD1"
+                            maxlength="32"
+                            placeholder="e.g. OPD1"
+                            autocomplete="off"
+                        />
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-apply-desk">Apply</button>
+                    </div>
+
+                    <label class="checkbox-row" for="chk-autosend">
+                        <input type="checkbox" id="chk-autosend" checked />
+                        <span>Auto-send record to desk immediately on scan</span>
+                    </label>
+
+                    <div class="pair-actions">
+                        <button type="button" class="btn btn-primary btn-sm" id="btn-copy-mobile-link">Copy Mobile Link</button>
+                        <a id="link-erp-demo" class="btn btn-secondary btn-sm" href="/demo?desk=OPD1">Open ERP Demo</a>
+                    </div>
+
+                    <div class="pair-listen-line" id="pair-listen-status">
+                        Listening for phone scan on desk OPD1
+                    </div>
+                </div>
+            </aside>
+        </div>
+
+        <!-- ─── Verified Identity Review & ERP Transfer View ───────────────── -->
+        <section id="result-section" class="result-view is-hidden">
+            <div class="result-topbar">
+                <div>
+                    <h2>Verified Identity Record</h2>
+                    <p class="result-meta" id="verified-badge-text">Secure QR Verified</p>
+                </div>
+                <button class="btn btn-secondary" id="back-to-scanner" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                    <span>Scan Next Card</span>
+                </button>
+            </div>
+
+            <div class="result-grid">
+                <div class="panel record-panel">
+                    <div class="record-profile">
+                        <div class="record-photo">
+                            <img id="photo" src="./images/default_user.svg" alt="Cardholder portrait" />
+                        </div>
+                        <div class="record-primary">
+                            <h3 class="record-name" id="name-english">-</h3>
+                            <div class="record-uid mono-inline" id="front-number">XXXX XXXX XXXX</div>
+                            <div class="record-submeta">
+                                <span id="dob"></span>
+                                <span aria-hidden="true">&middot;</span>
+                                <span id="gender">-</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <dl class="record-fields">
+                        <div class="field-row">
+                            <dt>Residential Address</dt>
+                            <dd id="address-english">-</dd>
+                        </div>
+                        <div class="field-row">
+                            <dt>Registered Mobile</dt>
+                            <dd class="mono-inline" id="mobile-number">-</dd>
+                        </div>
+                        <div class="field-row" id="email-row" hidden>
+                            <dt>Email Status</dt>
+                            <dd id="email-address">-</dd>
+                        </div>
+                        <div class="field-row">
+                            <dt>Issued / Reference Date</dt>
+                            <dd class="mono-inline" id="reference-date">-</dd>
+                        </div>
+                    </dl>
+                </div>
+
+                <aside class="panel transfer-panel">
+                    <div class="panel-head">
+                        <div>
+                            <h3>Transfer to ERP</h3>
+                            <p class="panel-sub">Push structured JSON and JPEG photo to the paired registration desk.</p>
+                        </div>
+                    </div>
+
+                    <div class="transfer-controls">
+                        <button class="btn btn-primary btn-full" id="btn-send-erp" type="button">
+                            Send to ERP Desk (<span id="send-desk-label" class="mono-inline">OPD1</span>)
+                        </button>
+                        <div class="erp-send-status" id="erp-send-status" role="status" aria-live="polite"></div>
+                    </div>
+
+                    <div class="json-section">
+                        <div class="json-head">
+                            <span class="field-label">Decoded JSON Payload</span>
+                            <div class="json-actions">
+                                <button type="button" class="btn-text" id="btn-toggle-json">Show JSON</button>
+                                <button type="button" class="btn-text" id="btn-copy-json">Copy JSON</button>
+                            </div>
+                        </div>
+                        <pre id="decoded-json-preview" class="json-preview is-hidden"></pre>
+                    </div>
+                </aside>
+            </div>
+        </section>
+
+        <!-- ─── External PHP & Node.js Integration Guide ───────────────────── -->
+        <section class="panel integration-panel" id="integration-section">
+            <div class="integration-head">
+                <div>
+                    <h2>Connect a PHP or Node.js App</h2>
+                    <p class="panel-sub">
+                        Generate a session QR from your ERP, scan on any phone, and fetch decoded demographics via SSE or HTTP polling.
+                    </p>
+                </div>
+                <div class="segmented-tabs" role="tablist" aria-label="Integration language">
+                    <button type="button" class="seg-btn active" data-lang="php" role="tab" aria-selected="true">PHP + JS</button>
+                    <button type="button" class="seg-btn" data-lang="node" role="tab" aria-selected="false">Node.js</button>
+                    <button type="button" class="seg-btn" data-lang="flow" role="tab" aria-selected="false">API Endpoints</button>
+                </div>
+            </div>
+
+            <div class="integration-body">
+                <div class="code-toolbar">
+                    <span class="code-caption" id="integration-caption">Call GET /api/session from PHP, display the QR, and listen for the scan.</span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-snippet">Copy Snippet</button>
+                </div>
+                <pre class="code-block" id="integration-code"></pre>
+            </div>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <span>All QR decoding and JPEG2000 photo conversion run locally in the browser</span>
+        <span aria-hidden="true">&middot;</span>
+        <span>Data transfers only to your paired desk endpoint</span>
+    </footer>
+
+    <script src="/vendor/html5-qrcode/html5-qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/kripken/j2k.js/openjpeg.js"></script>
+    <script type="module" src="./script/main.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,5 @@
+{
+  "name": "Aadhaar QR Code Reader",
+  "description": "Offline Aadhaar Secure QR Code Reader — scan or upload any Aadhaar card QR to instantly decode identity details.",
+  "requestFramePermissions": ["camera"]
+}

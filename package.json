@@ -1,0 +1,20 @@
+{
+  "name": "aadhaar-qr-code-reader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline Aadhaar QR Code Scanner & ERP Check-In Bridge (zxing-wasm + html5-qrcode + pako + OpenJPEG)",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js",
+    "lint": "node --check server.js && node --check script/main.js && node --check script/modules/aadhaar.js && node --check script/modules/camera.js && node --check script/modules/qr_engines.js && node --check script/modules/image_enhance.js && node --check script/modules/jpeg_decoder.js && node --check script/utils/bytes.js && node --check script/utils/dom.js && node --check script/utils/format.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "html5-qrcode": "^2.3.9",
+    "pako": "^3.0.3",
+    "qrcode": "^1.5.4",
+    "zxing-wasm": "^3.1.8"
+  }
+}
