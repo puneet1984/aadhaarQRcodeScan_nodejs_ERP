@@ -7,7 +7,7 @@ Ultra-HD, offline-first Aadhaar QR scanner built for clinical and reception desk
 ## Architecture Flow
 
 ```
-1. Node.js Express Service (HTTPS / Port 3000)
+1. Node.js Express Service (HTTPS / Port 3001)
    ├── Serves redesigned Clinical Slate & Teal scanner app (index.html, css/, script/)
    ├── Serves local vendor assets (/vendor/zxing-wasm, /vendor/html5-qrcode, /vendor/pako)
    ├── Exposes CORS-enabled /api/* endpoints for external PHP / Node.js ERPs

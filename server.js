@@ -20,7 +20,7 @@ function parseEnvBool(rawValue, defaultValue) {
     return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 }
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT) || 3001;
 const HOST = "0.0.0.0";
 const IS_PRODUCTION = String(process.env.NODE_ENV || "").trim().toLowerCase() === "production";
 const DISABLE_FRONTEND_UI = parseEnvBool(process.env.DISABLE_FRONTEND_UI, DEFAULT_DISABLE_FRONTEND_UI);
