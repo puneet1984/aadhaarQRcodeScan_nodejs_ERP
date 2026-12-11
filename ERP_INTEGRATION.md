@@ -9,9 +9,9 @@ This file is a drop-in implementation reference for connecting any external **PH
 Configure the Aadhaar Intake service with these environment variables (see `.env.example`):
 
 ```env
-PORT=3000
+PORT=3001
 NODE_ENV=production
-API_KEY=<generate-a-strong-32-byte-random-secret>
+API_KEY=<generate-a-strong-random-secret>
 
 # Pure API-only mode (disables desktop UI and /demo):
 DISABLE_FRONTEND_UI=true
@@ -23,12 +23,15 @@ ALLOW_MOBILE_SCANNER_ONLY=true
 # Explicit origin(s) of your ERP web app for browser EventSource (SSE) calls
 # (Wildcard "*" is disabled automatically when API_KEY is enforced):
 ALLOWED_ORIGINS=https://erp.yourhospital.com
+
+# Optional explicit public origin (public domains auto-default to https://):
+PUBLIC_BASE_URL=https://scanner.yourhospital.com
 ```
 
 > **Authentication behavior**:
 > - **Testing (`NODE_ENV=development`, `API_KEY` empty)**: API key is optional.
-> - **Production (`NODE_ENV=production`)**: `API_KEY` is mandatory (fail-closed `503` if unset, `401` if missing/invalid).
-> - **Security boundary**: Send `API_KEY` **only from your PHP or Node.js backend**. Never embed `API_KEY` in browser JavaScript or mobile URLs. The `/api/session` response provides a 10-minute, desk-scoped HMAC `session_token` embedded in `qr_autosend_url`, `mobile_autosend_url`, and `stream_url` for safe client-side use.
+> - **Production (`NODE_ENV=production`)**: `API_KEY` is mandatory (returns `503` if unset on the server, `401` if missing/invalid).
+> - **Security boundary**: Send `API_KEY` **only from your PHP or Node.js backend**. Never expose `API_KEY` in browser code or mobile links. `/api/session` returns a short-lived (10-minute) session-scoped `session_token` already embedded in the mobile, QR, and SSE URLs.
 
 ---
 
@@ -39,11 +42,11 @@ Base URL: `https://<SCANNER_HOST>`
 | Endpoint | Method | Auth | Purpose |
 |---|---|---|---|
 | `/api/health` | `GET` | Public | Verify service mode (`api-only` / `full`) and auth status. |
-| `/api/session` | `GET` | `X-API-Key` or `Authorization: Bearer` | Auto-generates a unique random 10-digit numeric `session_id` (e.g. `4829105736`) so concurrent devices never collide, and returns signed QR, mobile, SSE, and polling URLs. |
+| `/api/session` | `GET` | `X-API-Key` or `Authorization: Bearer` | Auto-generates a unique random 10-digit numeric `session_id` (e.g. `4829105736`) so concurrent devices never collide, and returns signed mobile, QR (`qr_url` & inline `qr_data_url`), SSE, and polling URLs. |
 | `/api/qr?text=<URL>&token=<TOKEN>` | `GET` | `API_KEY` or session `token` | Returns a `260x260` PNG QR image (`Content-Type: image/png`). |
-| `/api/patient-checkin?desk=<SESSION_ID>` | `POST` | `API_KEY` or `X-Session-Token` | Stages decoded patient Aadhaar JSON for `session_id` (10-minute TTL) and broadcasts to active SSE listeners. |
-| `/api/patient-checkin?desk=<SESSION_ID>` | `GET` | `API_KEY` or `X-Session-Token` | Polls staged record (`status: "waiting"` or `status: "ready"`). Consumes and deletes the record on read unless `&peek=1` is passed. |
-| `/api/patient-checkin/stream?desk=<SESSION_ID>&token=<TOKEN>` | `GET` | `API_KEY` or session `token` | Server-Sent Events (`text/event-stream`) pushing `event: checkin` immediately when a phone scans a card. |
+| `/api/patient-checkin?session_id=<ID>` | `POST` | `API_KEY` or `X-Session-Token` | Stages decoded patient Aadhaar JSON for `session_id` (10-minute TTL) and pushes to active SSE listeners (`desk` alias also accepted). |
+| `/api/patient-checkin?session_id=<ID>` | `GET` | `API_KEY` or `X-Session-Token` | Polls staged record (`status: "waiting"` or `status: "ready"`). Consumes and deletes the record on read unless `&peek=1` is passed. |
+| `/api/patient-checkin/stream?session_id=<ID>&token=<TOKEN>` | `GET` | `API_KEY` or session `token` | Server-Sent Events (`text/event-stream`) pushing `event: checkin` immediately when a phone scans a card. |
 
 ### `GET /api/session` Response (`200 OK`)
 
@@ -51,26 +54,31 @@ Base URL: `https://<SCANNER_HOST>`
 {
   "session_id": "4829105736",
   "desk_id": "4829105736",
-  "session_token": "<10-min-hmac-token-scoped-to-4829105736>",
+  "session_token": "<10-min-session-token>",
   "mobile_url": "https://<SCANNER_HOST>/?desk=4829105736&mode=mobile&token=...",
   "mobile_autosend_url": "https://<SCANNER_HOST>/?desk=4829105736&mode=mobile&autosend=1&token=...",
   "qr_url": "https://<SCANNER_HOST>/api/qr?text=...&token=...",
   "qr_autosend_url": "https://<SCANNER_HOST>/api/qr?text=...&token=...",
+  "qr_data_url": "data:image/png;base64,...",
+  "qr_autosend_data_url": "data:image/png;base64,...",
   "poll_url": "https://<SCANNER_HOST>/api/patient-checkin?desk=4829105736",
   "stream_url": "https://<SCANNER_HOST>/api/patient-checkin/stream?desk=4829105736&token=...",
   "ttl_seconds": 600
 }
 ```
 
-### `GET /api/patient-checkin?desk=OPD1` Response (`200 OK` when scanned)
+> **Tip**: Prefer `qr_autosend_data_url` in your `<img>` tag to render the pairing QR immediately without a second HTTP request through your reverse proxy.
+
+### `GET /api/patient-checkin?session_id=4829105736` Response (`200 OK` when scanned)
 
 ```json
 {
   "status": "ready",
-  "desk_id": "OPD1",
+  "session_id": "4829105736",
+  "desk_id": "4829105736",
   "message": "Patient Aadhaar record ready for ERP auto-fill.",
   "data": {
-    "desk_id": "OPD1",
+    "desk_id": "4829105736",
     "qr_format": "secure-qr",
     "scanner_engine": "zxing-wasm",
     "aadhaarNumber": "XXXX XXXX 1234",
@@ -85,12 +93,12 @@ Base URL: `https://<SCANNER_HOST>`
     "mobileHash": "a3f5...64-char-sha256-hex...",
     "email": null,
     "emailRegistered": true,
-    "emailHash": "9c12...64-char-sha256-hex...",
+    "emailHash": null,
     "address": {
       "careof": "S/O: Suresh Kumar",
       "house": "12",
       "street": "MG Road",
-      "landmark": "",
+      "landmark": null,
       "location": "Sector 4",
       "vtc": "Indore",
       "postoffice": "Indore GPO",
@@ -299,7 +307,7 @@ $session = $client->createSession();
 ?>
 <div class="aadhaar-qr-box">
   <p>Scan with phone camera to auto-fill patient details (Session <?= htmlspecialchars($session['session_id'], ENT_QUOTES, 'UTF-8') ?>)</p>
-  <img src="<?= htmlspecialchars($session['qr_autosend_url'], ENT_QUOTES, 'UTF-8') ?>" width="200" height="200" alt="Pair Mobile Scanner" />
+  <img src="<?= htmlspecialchars($session['qr_autosend_data_url'] ?? $session['qr_autosend_url'], ENT_QUOTES, 'UTF-8') ?>" width="200" height="200" alt="Pair Mobile Scanner" />
 </div>
 
 <form method="POST" action="save_patient.php" id="erp-patient-form">
@@ -450,12 +458,12 @@ export default router;
 | `data.aadhaarNumber` | `"XXXX XXXX 1234"` | `aadhaar_masked` | Masked per UIDAI compliance |
 | `data.aadhaarLast4` | `"1234"` | `aadhaar_last4` | Last 4 digits only |
 | `data.careof` | `string` | `guardian_name` | e.g. `S/O: ...`, `W/O: ...`, `D/O: ...` |
-| `data.mobileLast4` | `"7890" \| null` | `mobile_last4` | UIDAI Secure QR omits full 10-digit mobile |
+| `data.mobileLast4` | `"7890"` / `"XXXXXX7890"` / `null` | `mobile_last4` | UIDAI Secure QR omits full 10-digit mobile (V5 cards may include `XXXXXX` prefix) |
 | `data.mobileRegistered` | `boolean` | `has_aadhaar_mobile` | `true` if mobile linked on Aadhaar |
 | `data.emailRegistered` | `boolean` | `has_aadhaar_email` | Plaintext email is omitted by UIDAI |
 | `data.address.full` | `string` | `address_line` | Complete formatted address |
 | `data.address.house` / `street` / `vtc` / `district` / `state` / `pincode` | `string` | Granular address columns | Structured components for dropdown/PIN mapping |
-| `data.photo_jpeg_base64` | `data:image/jpeg;base64,...` | `photo_path` / blob | Browser-converted JPEG ready for `<img>` or storage |
+| `data.photo_jpeg_base64` | `data:image/jpeg;base64,...` | `photo_path` / blob | Browser-converted 60×60 JPEG face thumbnail embedded by UIDAI in the QR |
 | `data.photo_jp2_base64` | raw Base64 | Fallback only | Raw JPEG2000 bytes for server-side `Imagick` |
 | `data.qr_format` | `"secure-qr" \| "legacy-xml"` | `kyc_source` | Audit trail of card format |
 
@@ -467,11 +475,11 @@ export default router;
 # 1. Check service mode & auth status (public)
 curl -s https://<SCANNER_HOST>/api/health
 
-# 2. Create a desk session (add -H "X-API-Key: <KEY>" in production)
+# 2. Create a random 10-digit session (add -H "X-API-Key: <KEY>" in production)
 curl -s -H "X-API-Key: $API_KEY" \
-  "https://<SCANNER_HOST>/api/session?desk=OPD1"
+  "https://<SCANNER_HOST>/api/session"
 
-# 3. Poll for scanned patient details
+# 3. Poll for scanned patient details using the returned session_id
 curl -s -H "X-API-Key: $API_KEY" \
-  "https://<SCANNER_HOST>/api/patient-checkin?desk=OPD1"
+  "https://<SCANNER_HOST>/api/patient-checkin?session_id=4829105736"
 ```
