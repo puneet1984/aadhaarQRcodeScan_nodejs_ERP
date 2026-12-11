@@ -63,11 +63,12 @@ export async function decodeJp2Image(imageBytes, options = {}) {
     const imgData = ctx.createImageData(width, height);
     const pixels = imgData.data;
     const plane = width * height;
+    const isRgb = data.length >= plane * 3;
 
     for (let i = 0; i < plane; i++) {
         pixels[i * 4] = data[i];
-        pixels[i * 4 + 1] = data[plane + i];
-        pixels[i * 4 + 2] = data[2 * plane + i];
+        pixels[i * 4 + 1] = isRgb ? data[plane + i] : data[i];
+        pixels[i * 4 + 2] = isRgb ? data[2 * plane + i] : data[i];
         pixels[i * 4 + 3] = 255;
     }
 

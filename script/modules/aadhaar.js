@@ -70,15 +70,51 @@ function _getDetailsCol(bytes) {
     return details;
 }
 
-function _findImageInfo(bytes, searchStart = 0) {
-    const jp2Start = _findSubarrayIndex(bytes, JP2_START_MARKER, searchStart);
-    if (jp2Start === -1) return null;
+function _findLastSubarrayIndex(arr, subArr, startIndex = 0, endIndex = arr.length) {
+    const maxStart = Math.min(endIndex, arr.length) - subArr.length;
+    outer: for (let i = maxStart; i >= startIndex; i--) {
+        for (let j = 0; j < subArr.length; j++) {
+            if (arr[i + j] !== subArr[j]) {
+                continue outer;
+            }
+        }
+        return i;
+    }
+    return -1;
+}
 
-    const jp2End = _findSubarrayIndex(bytes, JP2_END_MARKER, jp2Start);
-    return {
-        start: jp2Start,
-        end: jp2End > -1 ? jp2End + 2 : bytes.length,
-    };
+/**
+ * Locates the complete embedded JPEG 2000 codestream (`FF 4F FF 51 ... FF D9`)
+ * strictly before the trailing 256-byte RSA signature.
+ *
+ * Checks standard UIDAI hash-tail offsets first (`sigStart`, `sigStart - 32`,
+ * `sigStart - 64`) and falls back to the last `FF D9` EOC marker before
+ * `sigStart`, ensuring the photo is never truncated when a V2 card includes
+ * only 1 hash (32 bytes) instead of 2 hashes (64 bytes).
+ */
+function _findImageInfo(bytes, searchStart = 0, sigStart = bytes.length) {
+    const jp2Start = _findSubarrayIndex(bytes, JP2_START_MARKER, searchStart);
+    if (jp2Start === -1 || jp2Start >= sigStart) return null;
+
+    // 1. Check exact UIDAI boundary offsets (0, 1, or 2 trailing 32-byte SHA-256 hashes before signature)
+    for (const hashBytesCount of [0, SHA256_BYTE_LEN, SHA256_BYTE_LEN * 2]) {
+        const candidateEnd = sigStart - hashBytesCount;
+        if (
+            candidateEnd > jp2Start + 4 &&
+            bytes[candidateEnd - 2] === JP2_END_MARKER[0] &&
+            bytes[candidateEnd - 1] === JP2_END_MARKER[1]
+        ) {
+            return { start: jp2Start, end: candidateEnd };
+        }
+    }
+
+    // 2. Fallback: find the last EOC (FF D9) strictly before the RSA signature
+    const lastEoc = _findLastSubarrayIndex(bytes, JP2_END_MARKER, jp2Start + 4, sigStart);
+    if (lastEoc > -1) {
+        return { start: jp2Start, end: lastEoc + 2 };
+    }
+
+    return { start: jp2Start, end: sigStart };
 }
 
 function parseTimestamp(ts) {
@@ -153,41 +189,47 @@ function _parseTextFields(decompressedBytes) {
 }
 
 /**
- * Extracts the 32-byte SHA-256 email/mobile hashes located immediately before
- * the trailing 256-byte RSA digital signature in UIDAI Secure QR payloads.
+ * Extracts the 32-byte SHA-256 email/mobile hashes located strictly between
+ * the end of the embedded JPEG 2000 photo (`hashRegionStart`) and the start
+ * of the trailing 256-byte RSA digital signature (`sigStart`).
  *
- * Layout from end of `decompressedBytes`:
- * - [N - 256 .. N]              : 256-byte RSA-2048 signature
- * - status = 2 (mobile)         : [N - 288 .. N - 256] = mobile_hash (32B)
- * - status = 1 (email)          : [N - 288 .. N - 256] = email_hash (32B)
- * - status = 3 (both)           : [N - 288 .. N - 256] = mobile_hash (32B),
- *                                 [N - 320 .. N - 288] = email_hash (32B)
+ * Some UIDAI V2 cards with `email_mobile_status = 3 ("both")` include only one
+ * 32-byte hash (since last 4 digits of mobile are already in the text fields)
+ * while others include both 32-byte hashes (64 bytes). Reading strictly from
+ * `[hashRegionStart .. sigStart)` guarantees photo bytes are never misread as
+ * hashes or truncated.
  *
  * @param {Uint8Array} decompressedBytes
  * @param {"none" | "email" | "mobile" | "both"} status
- * @returns {{ email_hash: string | null, mobile_hash: string | null, binaryTailStart: number }}
+ * @param {number} hashRegionStart
+ * @param {number} sigStart
+ * @returns {{ email_hash: string | null, mobile_hash: string | null }}
  */
-function _extractContactHashes(decompressedBytes, status) {
-    const sigStart = decompressedBytes.length - RSA_SIGNATURE_LEN;
-    if (sigStart < 0) {
-        return { email_hash: null, mobile_hash: null, binaryTailStart: decompressedBytes.length };
+function _extractContactHashes(decompressedBytes, status, hashRegionStart, sigStart) {
+    if (sigStart <= hashRegionStart || status === "none") {
+        return { email_hash: null, mobile_hash: null };
     }
 
-    let cursor = sigStart;
+    const availableLen = sigStart - hashRegionStart;
     let mobile_hash = null;
     let email_hash = null;
 
-    if ((status === "mobile" || status === "both") && cursor >= SHA256_BYTE_LEN) {
-        mobile_hash = bytesToHex(decompressedBytes.slice(cursor - SHA256_BYTE_LEN, cursor));
-        cursor -= SHA256_BYTE_LEN;
+    if (status === "both") {
+        if (availableLen >= SHA256_BYTE_LEN * 2) {
+            mobile_hash = bytesToHex(decompressedBytes.slice(sigStart - SHA256_BYTE_LEN, sigStart));
+            email_hash = bytesToHex(
+                decompressedBytes.slice(sigStart - SHA256_BYTE_LEN * 2, sigStart - SHA256_BYTE_LEN)
+            );
+        } else if (availableLen >= SHA256_BYTE_LEN) {
+            mobile_hash = bytesToHex(decompressedBytes.slice(sigStart - SHA256_BYTE_LEN, sigStart));
+        }
+    } else if (status === "mobile" && availableLen >= SHA256_BYTE_LEN) {
+        mobile_hash = bytesToHex(decompressedBytes.slice(sigStart - SHA256_BYTE_LEN, sigStart));
+    } else if (status === "email" && availableLen >= SHA256_BYTE_LEN) {
+        email_hash = bytesToHex(decompressedBytes.slice(sigStart - SHA256_BYTE_LEN, sigStart));
     }
 
-    if ((status === "email" || status === "both") && cursor >= SHA256_BYTE_LEN) {
-        email_hash = bytesToHex(decompressedBytes.slice(cursor - SHA256_BYTE_LEN, cursor));
-        cursor -= SHA256_BYTE_LEN;
-    }
-
-    return { email_hash, mobile_hash, binaryTailStart: cursor };
+    return { email_hash, mobile_hash };
 }
 
 /**
@@ -311,21 +353,23 @@ export async function decodeAadhaarQR(rawText) {
     // 1. Parse strictly the 0xFF-delimited text fields first
     const { data, textSectionEnd } = _parseTextFields(decompressedBytes);
 
-    // 2. Extract 32-byte SHA-256 email/mobile hashes before the 256-byte RSA signature
-    const { email_hash, mobile_hash, binaryTailStart } = _extractContactHashes(
-        decompressedBytes,
-        data.email_mobile_status
-    );
+    // 2. Locate complete JPEG 2000 photo strictly before the 256-byte RSA signature
+    const sigStart =
+        decompressedBytes.length >= RSA_SIGNATURE_LEN + textSectionEnd
+            ? decompressedBytes.length - RSA_SIGNATURE_LEN
+            : decompressedBytes.length;
 
-    // 3. Extract embedded JPEG 2000 photo between text fields and hashes/signature
-    const imageInfo = _findImageInfo(decompressedBytes, textSectionEnd);
-    let imageBytes = null;
-    if (imageInfo) {
-        const clampedEnd = Math.min(imageInfo.end, binaryTailStart);
-        if (clampedEnd > imageInfo.start) {
-            imageBytes = decompressedBytes.slice(imageInfo.start, clampedEnd);
-        }
-    }
+    const imageInfo = _findImageInfo(decompressedBytes, textSectionEnd, sigStart);
+    const imageBytes = imageInfo ? decompressedBytes.slice(imageInfo.start, imageInfo.end) : null;
+
+    // 3. Extract 32-byte SHA-256 contact hashes strictly between imageEnd and sigStart
+    const hashRegionStart = imageInfo ? imageInfo.end : textSectionEnd;
+    const { email_hash, mobile_hash } = _extractContactHashes(
+        decompressedBytes,
+        data.email_mobile_status,
+        hashRegionStart,
+        sigStart
+    );
 
     return {
         qr_format: "secure-qr",
